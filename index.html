@@ -1,0 +1,103 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Split bill</title>
+<style>
+:root{color-scheme:light dark;--line:#8886;--acc:#0b6e58}
+body{font:16px/1.45 system-ui,sans-serif;max-width:480px;margin:0 auto;padding:16px}
+h1{font-size:22px;margin:0 0 8px}small{display:block;opacity:.7}
+.row{display:flex;gap:10px;align-items:center;padding:12px 4px;border-bottom:1px solid var(--line)}
+.grow{flex:1;min-width:0;overflow-wrap:anywhere}
+button,input{font:inherit}button{padding:9px 14px;border-radius:8px;border:1px solid var(--line);background:transparent;color:inherit;min-height:42px}
+button.pri{background:var(--acc);color:#fff}
+input[type=checkbox]{width:24px;height:24px;accent-color:var(--acc);flex:none}
+input:not([type=checkbox]){padding:9px;min-width:0;flex:1;border-radius:8px;border:1px solid var(--line)}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0;align-items:center}
+.total{position:sticky;bottom:0;background:Canvas;padding:12px 0;font-size:19px;font-weight:600}
+</style>
+<main id="app">Loading...</main>
+<script>
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const rm=c=>'RM'+(c/100).toFixed(2);
+// split total (sen) by weights so the parts always add up exactly
+function alloc(total,w){const s=w.reduce((a,x)=>a+x,0);if(!s)return w.map(()=>0);
+ const raw=w.map(x=>total*x/s),out=raw.map(Math.floor);let left=total-out.reduce((a,x)=>a+x,0);
+ raw.map((x,i)=>[x-out[i],i]).sort((a,c)=>c[0]-a[0]).slice(0,left).forEach(([,i])=>out[i]++);return out}
+const parts=i=>Math.max(i.n||0,i.by.length);
+// add what friends ticked online on top of the payer's own bill
+function merge(bill,claims){
+ const v=JSON.parse(JSON.stringify(bill));
+ for(const c of claims||[]){
+  let p=v.people.find(x=>x.id===c.pid);const ids=Object.keys(c.picks);
+  if(!p){if(!ids.length)continue;p={id:c.pid,name:c.name,paid:false};v.people.push(p)}
+  p.paid=p.paid||c.paid;
+  for(const i of v.items){const n=c.picks[i.id];if(n==null)continue;if(!i.by.includes(c.pid))i.by.push(c.pid);if(n>1)i.n=Math.max(i.n||0,n)}
+ }
+ return v}
+const KEY_API='AIzaSyCOHjeaVEeqDi6T5DI9ISEz4qMQFOzXWaA',PROJECT='splitbill-7a64c';
+const DOCS='https://firestore.googleapis.com/v1/projects/'+PROJECT+'/databases/(default)/documents/';
+let session=null;try{session=JSON.parse(localStorage.getItem('fb'))}catch(e){}
+async function post(url,body,type){
+ const r=await fetch(url,{method:'POST',headers:{'Content-Type':type},body}),j=await r.json();
+ if(!r.ok)throw new Error((j.error&&j.error.message)||r.status);return j}
+let signing=null;
+// anonymous sign-in, so nobody needs an account
+function signIn(){
+ if(session&&session.until>Date.now())return Promise.resolve(session);
+ return signing||(signing=(async()=>{
+  if(session){const j=await post('https://securetoken.googleapis.com/v1/token?key='+KEY_API,'grant_type=refresh_token&refresh_token='+encodeURIComponent(session.refresh),'application/x-www-form-urlencoded');
+   session={uid:j.user_id,token:j.id_token,refresh:j.refresh_token,until:Date.now()+(j.expires_in-60)*1000}}
+  else{const j=await post('https://identitytoolkit.googleapis.com/v1/accounts:signUp?key='+KEY_API,'{"returnSecureToken":true}','application/json');
+   session={uid:j.localId,token:j.idToken,refresh:j.refreshToken,until:Date.now()+(j.expiresIn-60)*1000}}
+  try{localStorage.setItem('fb',JSON.stringify(session))}catch(e){}
+  return session})().finally(()=>signing=null))}
+async function db(method,path,fields,mask){
+ const s=await signIn();
+ const q=mask?'?'+mask.map(f=>'updateMask.fieldPaths='+f).join('&'):'';
+ const o={method,headers:{Authorization:'Bearer '+s.token}};
+ if(fields){o.headers['Content-Type']='application/json';o.body=JSON.stringify({fields:Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,typeof v==='boolean'?{booleanValue:v}:{stringValue:String(v)}]))})}
+ const r=await fetch(DOCS+path+q,o),j=await r.json();
+ if(!r.ok)throw new Error((j.error&&(j.error.status+': '+j.error.message))||r.status);return j}
+async function getClaims(id){
+ const j=await db('GET','bills/'+id+'/claims?pageSize=100');
+ return(j.documents||[]).map(d=>{const f=d.fields||{},picks={};
+  try{for(const[k,n]of Object.entries(JSON.parse(f.picks.stringValue)))picks[+k]=Math.min(50,Math.max(1,+n||1))}catch(e){}
+  return{uid:d.name.split('/').pop(),pid:+(f.pid&&f.pid.stringValue)||0,name:String((f.name&&f.name.stringValue)||'Friend').slice(0,40),paid:!!(f.paid&&f.paid.booleanValue),picks}}).filter(c=>c.pid)}
+const randomId=()=>Array.from(crypto.getRandomValues(new Uint8Array(20)),x=>'abcdefghijkmnpqrstuvwxyz23456789'[x%32]).join('');
+const app=document.getElementById('app'),id=location.hash.slice(1);
+let bill=null,others=[],me=null,status='',dirty=false,saving=false;
+const remember=()=>{try{localStorage.setItem('me-'+id,JSON.stringify(me))}catch(e){}};
+try{me=JSON.parse(localStorage.getItem('me-'+id))}catch(e){}
+function render(){
+ if(!bill)return;
+ if(!me){app.innerHTML=`<h1>${esc(bill.name)}</h1><p>Who are you?</p><div class="chips">${bill.people.slice(1).map(p=>`<button data-pick="${p.id}">${esc(p.name)}</button>`).join('')}</div>
+  <form class="chips"><input id="nm" placeholder="Your name" maxlength="40" required><button class="pri">Join</button></form>`;return}
+ const v=merge(bill,[...others,me]),sub=v.items.reduce((a,i)=>a+i.price,0),disc=Math.min(v.disc||0,sub),base=sub-disc,
+  sc=Math.round(base*v.sc/100),total=base+sc+Math.round((base+sc)*v.sst/100)+(v.round||0);
+ const own=v.people.map(()=>0);let un=0;
+ v.items.forEach(i=>{if(!i.by.length){un+=i.price;return}alloc(i.price,Array(parts(i)).fill(1)).forEach((c,k)=>{const n=v.people.findIndex(p=>p.id===i.by[k]);if(n<0)un+=c;else own[n]+=c})});
+ const shares=alloc(total,[...own,un]),n=v.people.findIndex(p=>p.id===me.pid),name=x=>(v.people.find(p=>p.id===x)||{}).name||'';
+ app.innerHTML=`<h1>${esc(v.name)}</h1><p>Hi ${esc(me.name)}. Tick what you had. If you shared a dish, set how many people split it.</p>
+ ${v.items.map(i=>{const on=i.by.includes(me.pid),locked=(bill.items.find(x=>x.id===i.id).by||[]).includes(me.pid);
+  return`<div class="row"><input type="checkbox" data-tick="${i.id}" ${on?'checked':''} ${locked?'disabled':''} aria-label="${esc(i.name)}"><span class="grow">${esc(i.name)}<small>${i.by.map(x=>esc(name(x))).join(', ')||'No one yet'}${parts(i)>1?' · split '+parts(i)+' ways':''}</small></span><span>${rm(i.price)}</span></div>
+  ${on?`<div class="chips">Split among <button data-n="${i.id}" data-d="-1" aria-label="Fewer people">−</button><b>${parts(i)}</b><button data-n="${i.id}" data-d="1" aria-label="More people">+</button></div>`:''}`}).join('')}
+ <div class="total">You pay ${rm(n<0?0:shares[n])}${n>=0&&v.people[n].paid?' (marked paid)':''}<small>Includes charges. ${shares[v.people.length]?'Unclaimed: '+rm(shares[v.people.length])+'. ':''}${status}</small></div>`}
+async function push(){
+ dirty=true;if(saving)return;saving=true;status='Saving...';render();
+ try{while(dirty){dirty=false;await db('PATCH','bills/'+id+'/claims/'+session.uid,{name:me.name,pid:me.pid,picks:JSON.stringify(me.picks)},['name','pid','picks'])}status='Saved.'}
+ catch(e){status='Not saved. Check your connection and tap again.'}
+ saving=false;render()}
+async function refresh(){
+ try{
+  const d=await db('GET','bills/'+id);bill=JSON.parse(d.fields.data.stringValue);
+  const all=await getClaims(id),mine=all.find(c=>c.uid===session.uid);
+  others=all.filter(c=>c.uid!==session.uid);
+  if(mine){if(me&&(dirty||saving))me.paid=mine.paid;else me=mine}
+  if(!document.getElementById('nm'))render()
+ }catch(e){if(!bill)app.textContent='Could not open this bill. Check the link and your connection. ('+e.message+')'}}
+function join(pid,name){me={pid,name,picks:{},paid:false};remember();render()}
+app.addEventListener('submit',e=>{e.preventDefault();const n=document.getElementById('nm').value.trim();if(n)join(1000+crypto.getRandomValues(new Uint32Array(1))[0],n)});
+app.addEventListener('click',e=>{const d=e.target.dataset;
+ if(d.pick){const p=bill.people.find(x=>x.id===+d.pick);join(p.id,p.name)}
+ else if(d.tick){if(d.tick in me.picks)delete me.picks[d.tick];else me.picks[d.tick]=1;remember();push()}
+ else if(d.n){const i=merge(bill,[...others,me]).items.find(x=>x.id===+d.n);me.picks[d.n]=Math.max(1,Math.min(50,parts(i)+ +d.d));remember();push()}});
+if(!id)app.textContent='Open the bill link your friend sent you.';
+else{refresh();setInterval(refresh,5000)}
+</script>
