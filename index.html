@@ -59,7 +59,7 @@ async function getClaims(id){
  const j=await db('GET','bills/'+id+'/claims?pageSize=100');
  return(j.documents||[]).map(d=>{const f=d.fields||{},picks={};
   try{for(const[k,n]of Object.entries(JSON.parse(f.picks.stringValue)))picks[+k]=Math.min(50,Math.max(1,+n||1))}catch(e){}
-  return{uid:d.name.split('/').pop(),pid:+(f.pid&&f.pid.stringValue)||0,name:String((f.name&&f.name.stringValue)||'Friend').slice(0,40),paid:!!(f.paid&&f.paid.booleanValue),done:!!(f.done&&f.done.booleanValue),picks}}).filter(c=>c.pid)}
+  return{uid:d.name.split('/').pop(),pid:+(f.pid&&f.pid.stringValue)||0,name:String((f.name&&f.name.stringValue)||'Friend').slice(0,40),paid:!!(f.paid&&f.paid.booleanValue),done:!!(f.done&&f.done.booleanValue),says:!!(f.says&&f.says.booleanValue),picks}}).filter(c=>c.pid)}
 const randomId=()=>Array.from(crypto.getRandomValues(new Uint8Array(20)),x=>'abcdefghijkmnpqrstuvwxyz23456789'[x%32]).join('');
 const app=document.getElementById('app'),id=location.hash.slice(1);
 let bill=null,others=[],me=null,status='',dirty=false,saving=false;
@@ -80,10 +80,11 @@ function render(){
   ${on?`<div class="chips">Split among <button data-n="${i.id}" data-d="-1" aria-label="Fewer people">−</button><b>${parts(i)}</b><button data-n="${i.id}" data-d="1" aria-label="More people">+</button><button data-s="${i.id}" data-to="2">Split 2</button>${v.people.length>2?`<button data-s="${i.id}" data-to="${v.people.length}">Split all (${v.people.length})</button>`:''}</div>`:''}`}).join('')}
  <div class="total">You pay ${rm(n<0?0:shares[n])}${n>=0&&v.people[n].paid?' (marked paid)':''}<small>Includes charges. ${shares[v.people.length]?'Unclaimed: '+rm(shares[v.people.length])+'. ':''}${status}</small></div>
  <button class="pri" data-done="1" style="width:100%">${me.done?'✓ Done. Tick again to change':'I\'m done'}</button>
- ${me.done&&/^data:image\/jpeg;base64,[A-Za-z0-9+\/=]+$/.test(bill.qr||'')?`<h1 style="margin-top:20px">Pay ${rm(n<0?0:shares[n])}</h1><p>Press and hold the QR to save it, then scan it from your gallery in your banking or eWallet app. Check the name before paying.</p><img src="${bill.qr}" alt="Payment QR" style="width:100%">`:''}`}
+ ${me.done&&/^data:image\/jpeg;base64,[A-Za-z0-9+\/=]+$/.test(bill.qr||'')?`<h1 style="margin-top:20px">Pay ${rm(n<0?0:shares[n])}</h1><p>Press and hold the QR to save it, then scan it from your gallery in your banking or eWallet app. Check the name before paying.</p><img src="${bill.qr}" alt="Payment QR" style="width:100%">`:''}
+ ${me.done&&n>=0&&shares[n]?(v.people[n].paid?'<p>✓ Payment confirmed.</p>':me.says?'<p>✓ You said you paid. Waiting for the payer to confirm.</p>':'<button class="pri" data-paid="1" style="width:100%;margin-top:10px">I\'ve paid</button>'):''}`}
 async function push(){
  dirty=true;if(saving)return;saving=true;status='Saving...';render();
- try{while(dirty){dirty=false;await db('PATCH','bills/'+id+'/claims/'+session.uid,{name:me.name,pid:me.pid,picks:JSON.stringify(me.picks),done:!!me.done},['name','pid','picks','done'])}status='Saved.'}
+ try{while(dirty){dirty=false;await db('PATCH','bills/'+id+'/claims/'+session.uid,{name:me.name,pid:me.pid,picks:JSON.stringify(me.picks),done:!!me.done,says:!!me.says},['name','pid','picks','done','says'])}status='Saved.'}
  catch(e){status='Not saved. Check your connection and tap again.'}
  saving=false;render()}
 async function refresh(){
@@ -98,10 +99,11 @@ function join(pid,name){me={pid,name,picks:{},paid:false,done:false};remember();
 app.addEventListener('submit',e=>{e.preventDefault();const n=document.getElementById('nm').value.trim();if(n)join(1000+crypto.getRandomValues(new Uint32Array(1))[0],n)});
 app.addEventListener('click',e=>{const d=e.target.dataset;
  if(d.pick){const p=bill.people.find(x=>x.id===+d.pick);join(p.id,p.name)}
+ else if(d.paid){me.says=true;remember();push()}
  else if(d.done){me.done=true;remember();push()}
- else if(d.s){me.done=false;me.picks[d.s]=+d.to;remember();push()}
- else if(d.tick){me.done=false;if(d.tick in me.picks)delete me.picks[d.tick];else me.picks[d.tick]=1;remember();push()}
- else if(d.n){me.done=false;const i=merge(bill,[...others,me]).items.find(x=>x.id===+d.n);me.picks[d.n]=Math.max(1,Math.min(50,parts(i)+ +d.d));remember();push()}});
+ else if(d.s){me.done=false;me.says=false;me.picks[d.s]=+d.to;remember();push()}
+ else if(d.tick){me.done=false;me.says=false;if(d.tick in me.picks)delete me.picks[d.tick];else me.picks[d.tick]=1;remember();push()}
+ else if(d.n){me.done=false;me.says=false;const i=merge(bill,[...others,me]).items.find(x=>x.id===+d.n);me.picks[d.n]=Math.max(1,Math.min(50,parts(i)+ +d.d));remember();push()}});
 if(!id)app.textContent='Open the bill link your friend sent you.';
 else{refresh();setInterval(refresh,5000)}
 </script>
